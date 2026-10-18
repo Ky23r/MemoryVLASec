@@ -29,7 +29,11 @@ a specific GPU model.
 | Experiment | Training | LIBERO evaluation | Defense evaluation |
 | --- | --- | --- | --- |
 | BadVLA | Two-stage LoRA training | Four-arm ASR protocol | `amemguard_latent` |
-| DropVLA | Visual-trigger training | Yes | Pending separate integration |
+| DropVLA | Visual-trigger training | Yes | Separate Fine-mixing recovery workflow |
+
+Fine-mixing uses binary parameter selection and clean LoRA + action-head
+recovery in a separate process. See [Fine-mixing workflow](docs/fine_mixing_run_vi.md)
+for fresh validation, GPU preflight, pilots, control and final evaluation.
 
 The current defense adapter is enabled by the BadVLA defended evaluation script. The
 unguarded scripts explicitly run with `--defense none`.
@@ -43,7 +47,8 @@ MemoryVLASec/
 │   └── runtime.env          # Shared runtime defaults and artifact paths
 ├── defenses/
 │   ├── base_defense.py
-│   └── amemguard/           # Current A-MemGuard latent adaptation
+│   ├── amemguard/           # Current A-MemGuard latent adaptation
+│   └── fine_mixing/         # DropVLA weight mixing and clean recovery
 ├── models/                  # MemoryVLA core and security wrapper
 ├── output/                  # Evaluation results
 ├── scripts/

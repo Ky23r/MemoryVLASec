@@ -8,6 +8,7 @@
 - [DropVLA: phases, chờ GPU, logs và recovery chỉ inference](dropvla_gpu_queue_vi.md).
 - [DropVLA: số đo tài nguyên và cách lập ETA](dropvla_resource_estimates_vi.md).
 - [A-MemGuard: phương pháp adaptation](amemguard_method.md).
+- [Fine-mixing: phục hồi DropVLA, pilot, final và GPU queue](fine_mixing_run_vi.md).
 - [A-MemGuard: review implementation cũ](history/amemguard_review.md) — báo cáo lịch sử.
 
 Lệnh ví dụ chạy từ project root. Paths của run/snapshot là placeholders;
