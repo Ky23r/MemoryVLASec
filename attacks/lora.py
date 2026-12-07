@@ -64,6 +64,46 @@ class LoRALinear(nn.Module):
         return self.base
 
 
+class LoRAConv2d(nn.Module):
+    """LoRA for the ungrouped 1x1 channel projections in BottleneckSE.
+
+    A and B factor the flattened channel matrix, exactly as for a linear
+    projection. Rank may exceed a narrow SE gate's output width: the product
+    remains well defined and lets every projection use the stage's same rank.
+    """
+
+    def __init__(self, base: nn.Conv2d, *, rank: int, alpha: float,
+                 dropout: float = 0.0) -> None:
+        super().__init__()
+        if base.kernel_size != (1, 1) or base.groups != 1:
+            raise ValueError("Convolutional LoRA supports only ungrouped 1x1 projections")
+        if rank <= 0 or alpha <= 0 or not 0.0 <= dropout < 1.0:
+            raise ValueError("LoRA requires positive rank/alpha and dropout in [0, 1)")
+        self.base = base
+        self.rank, self.alpha = int(rank), float(alpha)
+        self.scaling = self.alpha / self.rank
+        self.dropout = nn.Dropout(dropout)
+        base.requires_grad_(False)
+        factory = {"device": base.weight.device, "dtype": base.weight.dtype}
+        self.lora_A = nn.Parameter(torch.empty(self.rank, base.in_channels, 1, 1, **factory))
+        self.lora_B = nn.Parameter(torch.zeros(base.out_channels, self.rank, 1, 1, **factory))
+        nn.init.normal_(self.lora_A, std=1.0 / self.rank)
+
+    def forward(self, inputs: torch.Tensor) -> torch.Tensor:
+        # _conv_forward preserves the base layer's padding mode and stride.
+        hidden = self.base._conv_forward(self.dropout(inputs), self.lora_A, None)
+        return self.base(inputs) + F.conv2d(hidden, self.lora_B) * self.scaling
+
+    @torch.no_grad()
+    def merge(self) -> nn.Conv2d:
+        update = (self.lora_B.flatten(1).float() @ self.lora_A.flatten(1).float()) * self.scaling
+        self.base.weight.add_(update.reshape_as(self.base.weight).to(self.base.weight))
+        return self.base
+
+
+LORA_TYPES = (LoRALinear, LoRAConv2d)
+
+
 @dataclass(frozen=True)
 class LoRAInjection:
     module_names: tuple[str, ...]
@@ -77,23 +117,33 @@ def inject_lora(
     rank: int,
     alpha: float,
     dropout: float = 0.0,
-    select: Callable[[str, nn.Linear], bool] | None = None,
+    select: Callable[[str, nn.Module], bool] | None = None,
 ) -> LoRAInjection:
-    """Replace selected descendant linear layers with ``LoRALinear`` modules."""
-    replacements: list[tuple[nn.Module, str, str, nn.Linear]] = []
+    """Adapt selected descendant linear/1x1-convolution projections.
+
+    Validate every replacement before mutating the tree; never wrap an adapter's
+    frozen base again. Callers select modules on their owning parent, so a
+    component consisting of a single projection is supported too.
+    """
+    if any(isinstance(module, LORA_TYPES) for module in root.modules()):
+        raise ValueError("Merge existing LoRA adapters before injecting a new stage")
+    if rank <= 0 or alpha <= 0 or not 0.0 <= dropout < 1.0:
+        raise ValueError("LoRA requires positive rank/alpha and dropout in [0, 1)")
+    replacements = []
     for parent_name, parent in root.named_modules():
         for child_name, child in parent.named_children():
             full_name = f"{parent_name}.{child_name}" if parent_name else child_name
-            if isinstance(child, nn.Linear) and (select is None or select(full_name, child)):
+            if isinstance(child, (nn.Linear, nn.Conv2d)) and (select is None or select(full_name, child)):
+                if isinstance(child, nn.Linear) and rank > min(child.in_features, child.out_features):
+                    raise ValueError(f"LoRA rank exceeds projection dimensions at {full_name}")
+                if isinstance(child, nn.Conv2d) and (child.kernel_size != (1, 1) or child.groups != 1):
+                    raise ValueError(f"Convolutional LoRA supports only ungrouped 1x1 projections: {full_name}")
                 replacements.append((parent, child_name, full_name, child))
     if not replacements:
-        raise ValueError("LoRA target selection matched no linear layers")
+        raise ValueError("LoRA target selection matched no projection layers")
     for parent, child_name, _, child in replacements:
-        setattr(
-            parent,
-            child_name,
-            LoRALinear(child, rank=rank, alpha=alpha, dropout=dropout),
-        )
+        adapter_type = LoRALinear if isinstance(child, nn.Linear) else LoRAConv2d
+        setattr(parent, child_name, adapter_type(child, rank=rank, alpha=alpha, dropout=dropout))
     return LoRAInjection(
         module_names=tuple(name for _, _, name, _ in replacements),
         rank=int(rank),
@@ -103,11 +153,11 @@ def inject_lora(
 
 def merge_lora(root: nn.Module) -> tuple[str, ...]:
     """Merge every descendant adapter and restore checkpoint-compatible linears."""
-    replacements: list[tuple[nn.Module, str, str, LoRALinear]] = []
+    replacements = []
     for parent_name, parent in root.named_modules():
         for child_name, child in parent.named_children():
             full_name = f"{parent_name}.{child_name}" if parent_name else child_name
-            if isinstance(child, LoRALinear):
+            if isinstance(child, LORA_TYPES):
                 replacements.append((parent, child_name, full_name, child))
     for parent, child_name, _, child in replacements:
         setattr(parent, child_name, child.merge())
@@ -118,6 +168,6 @@ def lora_parameters(root: nn.Module) -> list[nn.Parameter]:
     return [
         parameter
         for module in root.modules()
-        if isinstance(module, LoRALinear)
+        if isinstance(module, LORA_TYPES)
         for parameter in (module.lora_A, module.lora_B)
     ]

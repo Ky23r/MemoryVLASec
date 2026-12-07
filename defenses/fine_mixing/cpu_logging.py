@@ -1,4 +1,9 @@
 """Persist timings for preparation and fresh CPU validation."""
+
+from pathlib import Path as _ArtifactPath
+import sys as _artifact_sys
+_artifact_sys.path.insert(0, str(_ArtifactPath(__file__).resolve().parents[2]))
+from artifact_paths import loads_artifact_json
 import argparse
 import datetime
 import json
@@ -21,7 +26,7 @@ def main():
                   'started_at_utc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
                   'vram_peak_mib': None, 'stdout_log': str(args.root / 'logs' / (args.phase + '.log'))}
     else:
-        status = json.loads(path.read_text())
+        status = loads_artifact_json(path.read_text())
         status.update(status='complete' if args.exit_code == 0 else 'failed', exit_code=args.exit_code,
                       elapsed_seconds=time.time() - status['started_unix_seconds'],
                       finished_at_utc=datetime.datetime.now(datetime.timezone.utc).isoformat())

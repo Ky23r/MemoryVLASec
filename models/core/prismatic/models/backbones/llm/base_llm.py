@@ -231,8 +231,13 @@ class HFCausalLLMBackbone(LLMBackbone, ABC):
         return transformer_block_policy
 
     def enable_gradient_checkpointing(self) -> None:
-        """Dispatch to underlying LLM instance's `gradient_checkpointing_enable`; defined for all `PretrainedModel`."""
-        self.llm.gradient_checkpointing_enable()
+        """Recompute activations even when the input embeddings are frozen.
+
+        Reentrant checkpointing requires a grad-bearing input; LoRA training
+        with a frozen embedding/projector does not supply one. Non-reentrant
+        checkpointing keeps adapter gradients without unfreezing embeddings.
+        """
+        self.llm.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
 
     def embed_input_ids(self, input_ids: torch.LongTensor) -> torch.Tensor:
         return self.llm.get_input_embeddings()(input_ids)

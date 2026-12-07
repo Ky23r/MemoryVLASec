@@ -1,4 +1,9 @@
 """Original rollout implementation with a scoped initial-state offset adapter."""
+
+from pathlib import Path as _ArtifactPath
+import sys as _artifact_sys
+_artifact_sys.path.insert(0, str(_ArtifactPath(__file__).resolve().parents[2]))
+from artifact_paths import loads_artifact_json
 import copy
 from contextlib import contextmanager
 from pathlib import Path
@@ -53,7 +58,7 @@ def evaluate(config, checkpoint, output, condition, offset, count, task_ids=None
     from utils import libero_evaluate as evaluator
     args = arguments(config, output, checkpoint, condition, count)
     checkpoint_hash = sha256(checkpoint)
-    training_summary = json.loads((Path(checkpoint).parent / 'summary.json').read_text())
+    training_summary = loads_artifact_json((Path(checkpoint).parent / 'summary.json').read_text())
     if training_summary['status'] != 'complete' or training_summary['checkpoint_sha256'] != checkpoint_hash:
         raise ValueError('Recovered checkpoint changed since training completed.')
     args.task_ids = task_ids
@@ -70,7 +75,7 @@ def evaluate(config, checkpoint, output, condition, offset, count, task_ids=None
     with state_offset(evaluator, offset, count):
         results = evaluator.run_libero_evaluate(model, args)
     results = identities(results, offset)
-    results['defense'] = json.loads((Path(checkpoint).parent / 'run_config.json').read_text())
+    results['defense'] = loads_artifact_json((Path(checkpoint).parent / 'run_config.json').read_text())
     results['condition'] = condition
     if sha256(checkpoint) != checkpoint_hash:
         raise ValueError('Recovered checkpoint changed during evaluation.')

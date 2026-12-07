@@ -1,0 +1,18 @@
+{
+  "schema": "goba_projector_ablation_v1",
+  "updates": 30000,
+  "pilot_updates": 15000,
+  "preflight_updates": 100,
+  "projector_lr": 0.00001,
+  "train_minimum_free_mib": 28672,
+  "evaluation_minimum_free_mib": 28672,
+  "headroom_mib": 4096,
+  "gpu_poll_seconds": 3,
+  "gpu_stable_samples": 3,
+  "state_seed_base": 270000042,
+  "validation_episodes_per_task": 10,
+  "final_episodes_per_task": 50,
+  "lr_warmup_updates": 0,
+  "scope": "llm_lora32_dit_full_projector",
+  "A_retrained": false
+}

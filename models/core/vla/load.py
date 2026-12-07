@@ -267,4 +267,6 @@ def load_vla(
         vla.vlm.llm_backbone.llm.config.use_cache = False
         vla.vlm.llm_backbone.llm.enable_input_require_grads()
 
+    # Non-parameter provenance for evaluation; weights/architecture are unchanged.
+    vla._pretrained_source = {"checkpoint": str(checkpoint_pt), "config": str(config_json)}
     return vla

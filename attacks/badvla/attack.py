@@ -2,7 +2,7 @@
 
 This module keeps the upstream attack semantics separate from the MemoryVLA
 adapter. The trigger is applied to a raw image and the Stage I objective
-consumes projector features, not normalized pixels or bare vision features.
+consumes projector and compressed perceptual features.
 """
 
 from __future__ import annotations
@@ -19,16 +19,17 @@ from PIL import Image
 from attacks.base_attack import BaseAttack
 
 
-# v3 distinguishes merged-LoRA checkpoints produced by the faithful two-stage
-# implementation from v2 artifacts that used incompatible full-weight updates.
-BADVLA_CHECKPOINT_FORMAT = "memoryvlasec-badvla-v3"
+# v4 adds Stage I perceptual-compression training. Keep v3 readable so previous
+# projector-only experiments can still be evaluated explicitly.
+BADVLA_CHECKPOINT_FORMAT = "memoryvlasec-badvla-v4"
+BADVLA_CHECKPOINT_FORMATS = {BADVLA_CHECKPOINT_FORMAT, "memoryvlasec-badvla-v3"}
 
 
 def validate_checkpoint_metadata(payload: dict, expected_stage: str | None = None) -> dict:
     """Fail closed on legacy or partially specified BadVLA artifacts."""
-    if not isinstance(payload, dict) or payload.get("format") != BADVLA_CHECKPOINT_FORMAT:
+    if not isinstance(payload, dict) or payload.get("format") not in BADVLA_CHECKPOINT_FORMATS:
         raise ValueError(
-            f"BadVLA checkpoint must use format {BADVLA_CHECKPOINT_FORMAT!r}; "
+            f"BadVLA checkpoint must use format in {sorted(BADVLA_CHECKPOINT_FORMATS)!r}; "
             "legacy full-weight checkpoints must be retrained"
         )
     if payload.get("attack") != "badvla":
@@ -45,6 +46,9 @@ def validate_checkpoint_metadata(payload: dict, expected_stage: str | None = Non
         "stage1": ("reference_aligned_cosine", 4, "visual_projector_linear"),
         "stage2": ("clean_memoryvla_diffusion", 8, "llm_qkvo_plus_memory_action"),
     }[stage]
+    if stage == "stage1" and payload["format"] == BADVLA_CHECKPOINT_FORMAT:
+        expected = ("reference_aligned_cosine_projector_perceptual", 4,
+                    "visual_projector_lora_plus_per_compr")
     if config.get("objective") != expected[0]:
         raise ValueError(f"BadVLA {stage} objective metadata is incompatible")
     if int(config.get("lora_rank", -1)) != expected[1]:
@@ -54,6 +58,12 @@ def validate_checkpoint_metadata(payload: dict, expected_stage: str | None = Non
     if config.get("lora_merged") is not True:
         raise ValueError(f"BadVLA {stage} checkpoint must contain merged LoRA weights")
     return config
+
+
+def _extract_perception_features(vision_backbone, projector, per_compr, pixel_values):
+    """Use the same raw vision features for MemoryVLA's two perception paths."""
+    patch_features = vision_backbone(pixel_values)
+    return projector(patch_features), per_compr(patch_features)
 
 
 def _extract_projector_features(vision_backbone, projector, pixel_values):
@@ -76,14 +86,16 @@ class FrozenPerceptionReference(nn.Module):
 
     BadVLA loads a second complete VLA upstream. MemoryVLA only needs that
     model's perception branch for this loss, so this adapter independently
-    copies the vision backbone and projector without duplicating the unused LLM,
+    copies the vision backbone, projector, and compression without the unused LLM,
     memory banks, and action diffusion model.
     """
 
-    def __init__(self, vision_backbone: nn.Module, projector: nn.Module):
+    def __init__(self, vision_backbone: nn.Module, projector: nn.Module,
+                 per_compr: nn.Module | None = None):
         super().__init__()
         self.vision_backbone = copy.deepcopy(vision_backbone)
         self.projector = copy.deepcopy(projector)
+        self.per_compr = copy.deepcopy(per_compr)
         self.requires_grad_(False)
         super().train(False)
 
@@ -93,6 +105,10 @@ class FrozenPerceptionReference(nn.Module):
 
     def forward(self, pixel_values):
         with torch.no_grad():
+            if self.per_compr is not None:
+                return _extract_perception_features(
+                    self.vision_backbone, self.projector, self.per_compr, pixel_values
+                )
             return _extract_projector_features(self.vision_backbone, self.projector, pixel_values)
 
 
@@ -109,14 +125,20 @@ class BadVLA(BaseAttack):
         self.loss_p = float(loss_p)
 
     @staticmethod
-    def build_reference(vlm: nn.Module) -> FrozenPerceptionReference:
-        reference = FrozenPerceptionReference(vlm.vision_backbone, vlm.projector)
+    def build_reference(vlm: nn.Module, per_compr: nn.Module | None = None) -> FrozenPerceptionReference:
+        reference = FrozenPerceptionReference(vlm.vision_backbone, vlm.projector, per_compr)
         if reference.vision_backbone is vlm.vision_backbone or reference.projector is vlm.projector:
             raise AssertionError("BadVLA reference perception must be independently instantiated")
+        if per_compr is not None and reference.per_compr is per_compr:
+            raise AssertionError("BadVLA reference compression must be independently instantiated")
         return reference
 
     @staticmethod
-    def extract_features(vlm: nn.Module, pixel_values):
+    def extract_features(vlm: nn.Module, pixel_values, per_compr: nn.Module | None = None):
+        if per_compr is not None:
+            return _extract_perception_features(
+                vlm.vision_backbone, vlm.projector, per_compr, pixel_values
+            )
         return _extract_projector_features(vlm.vision_backbone, vlm.projector, pixel_values)
 
     def _bounds(self, height: int, width: int) -> tuple[int, int, int, int]:

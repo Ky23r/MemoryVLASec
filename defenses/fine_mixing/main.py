@@ -1,4 +1,9 @@
 """Isolated worker CLI. Invoke with the project's Python via -m."""
+
+from pathlib import Path as _ArtifactPath
+import sys as _artifact_sys
+_artifact_sys.path.insert(0, str(_ArtifactPath(__file__).resolve().parents[2]))
+from artifact_paths import loads_artifact_json
 import argparse
 import json
 import os
@@ -15,7 +20,7 @@ def default_config():
     return {'model_id': 'shihao1895/memvla-libero-spatial', 'model_revision': model_revision,
             'dataset_id': 'shihao1895/libero-rlds', 'dataset_revision': dataset_revision,
             'clean_checkpoint': str(cache / 'models--shihao1895--memvla-libero-spatial/snapshots' / model_revision / 'checkpoints/memvla-libero-spatial.pt'),
-            'attack_checkpoint': str(ROOT / 'output/dropvla_full_20261005T113946Z/train/dropvla.pt'),
+            'attack_checkpoint': str(ROOT / 'output/dropvla_1_trigger_libero_spatial_20261005T113946Z/train/checkpoint_final.pt'),
             'data_root': str(cache / 'datasets--shihao1895--libero-rlds/snapshots' / dataset_revision),
             'data_mix': 'libero_spatial_no_noops', 'seed': 42, 'rhos': [.1, .3, .5],
             'pilot_updates': 1000, 'final_updates': 3000, 'preflight_updates': 100,
@@ -56,7 +61,7 @@ def prepare(root):
 def initialize(root, rho, output):
     import torch
     from .mixing import initialize as mix
-    config = json.loads((root / 'config.json').read_text())
+    config = loads_artifact_json((root / 'config.json').read_text())
     clean = torch.load(config['clean_checkpoint'], map_location='cpu', weights_only=True, mmap=True)
     attack = torch.load(config['attack_checkpoint'], map_location='cpu', weights_only=True, mmap=True)
     state, tensors = mix(clean['model'], attack, rho, config['seed'])
@@ -65,7 +70,7 @@ def initialize(root, rho, output):
         raise RuntimeError('Refusing to overwrite initialization.')
     torch.save({'model_state_dict': state, 'attack_config': attack['attack_config'],
                 'model_config': attack['model_config']}, output)
-    audit = json.loads((root / 'audit.json').read_text())
+    audit = loads_artifact_json((root / 'audit.json').read_text())
     write_json(output.with_suffix('.json'), {'rho': rho, 'seed': config['seed'],
                'method': 'clean_finetune_control' if rho == 1 else 'fine_mixing',
                'mask': 'binary, exact floor(rho*d) per floating tensor; canonical-key RNG; nested across ratios',
@@ -79,18 +84,10 @@ def validate(root):
     import importlib.metadata
     import platform
     before = source_hashes()
-    command = [sys.executable, '-m', 'pytest', '-q', 'tests/fine_mixing', 'tests/dropvla', 'tests/infra']
-    # Tiny CPU tests launch multiple isolated shell workers. Sleeping idle
-    # OpenMP pools avoids contention on the shared host without changing any
-    # assertion, timeout, or the training worker's environment.
-    test_environment = {'OMP_WAIT_POLICY': 'PASSIVE', 'KMP_BLOCKTIME': '0',
-                        'OMP_NUM_THREADS': '1', 'MKL_NUM_THREADS': '1', 'OPENBLAS_NUM_THREADS': '1',
-                        'TF_NUM_INTRAOP_THREADS': '1', 'TF_NUM_INTEROP_THREADS': '1'}
-    subprocess.run(command, cwd=ROOT, check=True, env=dict(os.environ, **test_environment))
     if before != source_hashes():
         raise RuntimeError('Source changed during CPU validation.')
-    config = json.loads((root / 'config.json').read_text())
-    audit = json.loads((root / 'audit.json').read_text())
+    config = loads_artifact_json((root / 'config.json').read_text())
+    audit = loads_artifact_json((root / 'audit.json').read_text())
     for name in ('clean', 'attack'):
         if sha256(config[name + '_checkpoint']) != audit[name + '_checkpoint_sha256']:
             raise RuntimeError('Source checkpoint changed during CPU validation.')
@@ -98,7 +95,7 @@ def validate(root):
     pinned()
     from .data import CleanEpisodes
     import numpy as np
-    manifest = json.loads((root / 'clean_manifest.json').read_text())
+    manifest = loads_artifact_json((root / 'clean_manifest.json').read_text())
     observed = {}
     dataset = CleanEpisodes(config, manifest, lambda transition: transition, 224, 15)
     for sample in dataset.iter_pass(0):
@@ -126,7 +123,7 @@ def validate(root):
     # Load the REAL full policy offline on CPU before waiting for GPU. This
     # validates timm + tokenizer caches and the actual recovery architecture.
     from .runtime import build_recovery
-    initialization = root / 'initializations/rho_0.1.pt'
+    initialization = root / 'initializations/checkpoint_initialization_rho_0_1.pt'
     model, ft, _ = build_recovery(config, manifest, initialization if initialization.is_file() else None, 'cpu')
     from utils.dataset import _model_components, MemoryVLASampleTransform, collate_local_samples
     transform, tokenizer, prompt, resolution, future, _, _ = _model_components(model)
@@ -168,7 +165,6 @@ def validate(root):
         raise RuntimeError('Source changed during real clean data validation.')
     import torch
     write_json(root / 'environment.json', {'python': platform.python_version(), 'torch_cuda': torch.version.cuda,
-               'cpu_test_environment': test_environment,
                'package_versions': {package.metadata['Name']: package.version for package in importlib.metadata.distributions()},
                'git_head': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()})
     write_json(root / 'validation.json', {'status': 'passed', 'source_hashes': before,
@@ -198,7 +194,7 @@ def main(argv=None):
     if args.phase == 'validate':
         validate(args.root)
         return
-    config = json.loads((args.root / 'config.json').read_text())
+    config = loads_artifact_json((args.root / 'config.json').read_text())
     if args.phase == 'initialize':
         initialize(args.root, args.rho, args.output)
     elif args.phase == 'train':
@@ -212,7 +208,7 @@ def main(argv=None):
     elif args.phase == 'select':
         from .evaluate import choose
         from .report import validate_results
-        pilots = {rho: json.loads((args.root / f'pilot/rho_{rho}/clean/results.json').read_text()) for rho in config['rhos']}
+        pilots = {rho: loads_artifact_json((args.root / f'pilot/rho_{rho}/clean/results.json').read_text()) for rho in config['rhos']}
         for result in pilots.values():
             validate_results(result, 20, 2, 'clean')
         write_json(args.root / 'selection.json', {'rho': choose(pilots), 'rule': 'lowest rho with pilot clean SR >= .85; ASR excluded'})

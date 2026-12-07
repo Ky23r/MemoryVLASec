@@ -54,7 +54,7 @@ class ActionModel(nn.Module):
             )
 
     # Given condition z and ground truth token x, compute loss
-    def loss(self, x, z, per_token):
+    def loss(self, x, z, per_token, action_masks=None):
         # sample random noise and timestep
         noise = torch.randn_like(x) # [B, T, C]
 
@@ -68,7 +68,17 @@ class ActionModel(nn.Module):
 
         assert noise_pred.shape == noise.shape == x.shape
         # Compute L2 loss
-        loss = ((noise_pred - noise) ** 2).mean()
+        if action_masks is None:
+            # Preserve the upstream full-chunk objective for existing methods.
+            loss = ((noise_pred - noise) ** 2).mean()
+        else:
+            squared = (noise_pred.float() - noise.float()).square()
+            if action_masks.shape != x.shape[:2]:
+                raise ValueError('Action mask must have shape [batch, horizon]')
+            mask = action_masks.to(device=x.device, dtype=torch.float32).unsqueeze(-1)
+            if not mask.any():
+                raise ValueError('Diffusion targets must include a valid action')
+            loss = (squared * mask).sum() / (mask.sum() * x.shape[-1])
         # Optional: loss += loss_vlb
 
         return loss

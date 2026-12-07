@@ -1,4 +1,9 @@
 """Use the completed DropVLA runtime only inside dedicated worker processes."""
+
+from pathlib import Path as _ArtifactPath
+import sys as _artifact_sys
+_artifact_sys.path.insert(0, str(_ArtifactPath(__file__).resolve().parents[2]))
+from artifact_paths import loads_artifact_json
 import importlib.util
 import sys
 from pathlib import Path
@@ -7,14 +12,9 @@ from .common import ROOT
 
 def pinned():
     method = ROOT / 'attacks/dropvla'
-    # Refuse ambiguous imports instead of silently using the current root model.
-    for name in ('utils', 'models', 'attacks'):
-        module = sys.modules.get(name)
-        if module and not str(getattr(module, '__file__', '')).startswith(str(method)):
-            raise RuntimeError(f'{name} was imported outside the isolated DropVLA runtime.')
-    sys.path.insert(0, str(method))
-    sys.path.insert(0, str(method / 'models/core'))
-    spec = importlib.util.spec_from_file_location('_fine_mixing_pinned_dropvla', method / '_main_original.py')
+    from runtime_imports import activate_runtime
+    activate_runtime(method)
+    spec = importlib.util.spec_from_file_location('_fine_mixing_pinned_dropvla', method / 'runtime.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -56,7 +56,7 @@ def build_recovery(config, manifest, initialization=None, device='cpu'):
     set_seed(config['seed'], include_tensorflow=False)
     initialization_metadata = None
     if initialization:
-        initialization_metadata = json.loads(Path(initialization).with_suffix('.json').read_text())
+        initialization_metadata = loads_artifact_json(Path(initialization).with_suffix('.json').read_text())
         if sha256(initialization) != initialization_metadata['checkpoint_sha256']:
             raise ValueError('Initialization checksum mismatch.')
         init = torch.load(initialization, map_location='cpu', weights_only=True, mmap=True)
@@ -101,15 +101,15 @@ def train(config, root, initialization, output, updates):
     from .common import write_json, sha256
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
-    if (output / 'checkpoint.pt').exists():
+    if (output / 'checkpoint_final.pt').exists():
         raise RuntimeError('Refusing to overwrite an existing recovered checkpoint.')
-    model, ft, initialization_metadata = build_recovery(config, json.loads((Path(root) / 'clean_manifest.json').read_text()), initialization, 'cuda')
+    model, ft, initialization_metadata = build_recovery(config, loads_artifact_json((Path(root) / 'clean_manifest.json').read_text()), initialization, 'cuda')
     from utils.dropvla_lora import assert_dropvla_gradients
     from utils.train import _forward_memory_vla, _images_to, _module_dtype, _reset_memory_vla
     from utils.dataset import _model_components, MemoryVLASampleTransform, collate_local_samples
     from .data import CleanEpisodes
     core = model.base_model.model
-    manifest = json.loads((Path(root) / 'clean_manifest.json').read_text())
+    manifest = loads_artifact_json((Path(root) / 'clean_manifest.json').read_text())
     image_transform, tokenizer, prompt, resolution, future, _, _ = _model_components(model)
     transform = MemoryVLASampleTransform(image_transform, tokenizer, prompt)
     dataset = CleanEpisodes(config, manifest, transform, resolution[-1], future)
@@ -184,8 +184,8 @@ def train(config, root, initialization, output, updates):
     payload.update(finetune_config=dataclasses.asdict(ft),
                    model_state_dict={key: value.detach().cpu() for key, value in model.state_dict().items()},
                    defense_metadata=metadata, recovery_progress={'optimizer_updates': update, 'microsteps': micro})
-    temporary = output / 'checkpoint.pt.tmp'
+    temporary = output / 'checkpoint_final.pt.tmp'
     torch.save(payload, temporary)
-    temporary.replace(output / 'checkpoint.pt')
-    row.update(status='complete', checkpoint_sha256=sha256(output / 'checkpoint.pt'))
+    temporary.replace(output / 'checkpoint_final.pt')
+    row.update(status='complete', checkpoint_sha256=sha256(output / 'checkpoint_final.pt'))
     write_json(output / 'summary.json', row)

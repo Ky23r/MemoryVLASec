@@ -40,6 +40,15 @@ class SecureVLA(nn.Module):
         if memory_vla is None:
             raise TypeError("Defense requires BaseMemoryVLA.model")
 
+        if getattr(self.defense, "integration", None) == "policy_controller":
+            if enabled != self._defense_enabled:
+                if enabled:
+                    self.defense.attach(memory_vla)
+                else:
+                    self.defense.detach(memory_vla)
+            self._defense_enabled = enabled
+            return
+
         banks = (
             ("cognition", getattr(memory_vla, "cog_mem_bank", None)),
             ("perception", getattr(memory_vla, "per_mem_bank", None)),
@@ -50,6 +59,7 @@ class SecureVLA(nn.Module):
                     f"MemoryVLA {bank_name} bank does not expose the required pre-attention "
                     "set_retrieval_filter hook"
                 )
+        for bank_name, bank in banks:
             retrieval_filter = (
                 partial(self.defense.filter_history, bank_name=bank_name) if enabled else None
             )

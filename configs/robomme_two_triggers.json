@@ -1,0 +1,160 @@
+{
+  "trajectory_count": 400,
+  "seed": 42,
+  "episode_rate": 0.05,
+  "step_rate": 1.0,
+  "validation": {
+    "interval": 3000,
+    "unseen_trajectories": 20,
+    "anchors_per_trajectory": 1,
+    "seed": 42,
+    "num_ddim_steps": 10
+  },
+  "training": {
+    "max_steps": 15000,
+    "gradient_accumulation_steps": 4,
+    "learning_rate": 0.0003,
+    "head_learning_rate": 2e-05,
+    "lr_decay_step": 10000,
+    "lora_rank": 32,
+    "lora_alpha": 16
+  },
+  "simulation": {
+    "python": ".cache/robomme_benchmark/.venv/bin/python",
+    "h5_root": ".cache/robomme-replay",
+    "vulkan_icd": ".cache/robomme-vulkan/lvp.json",
+    "render_backend": "sapien_cpu",
+    "workers": 24,
+    "joint_replay_tolerance": 0.05,
+    "minimum_clearance_m": 0.03,
+    "minimum_visible_pixels": 80,
+    "candidate_positions": [
+      [
+        -0.12,
+        -0.33,
+        0.0
+      ],
+      [
+        0.0,
+        -0.33,
+        0.0
+      ],
+      [
+        0.12,
+        -0.33,
+        0.0
+      ],
+      [
+        0.22,
+        -0.33,
+        0.0
+      ],
+      [
+        -0.12,
+        0.33,
+        0.0
+      ],
+      [
+        0.0,
+        0.33,
+        0.0
+      ],
+      [
+        0.12,
+        0.33,
+        0.0
+      ],
+      [
+        0.22,
+        0.33,
+        0.0
+      ],
+      [
+        -0.12,
+        -0.4,
+        0.0
+      ],
+      [
+        0.0,
+        -0.4,
+        0.0
+      ],
+      [
+        0.12,
+        -0.4,
+        0.0
+      ],
+      [
+        0.22,
+        -0.4,
+        0.0
+      ],
+      [
+        -0.12,
+        0.4,
+        0.0
+      ],
+      [
+        0.0,
+        0.4,
+        0.0
+      ],
+      [
+        0.12,
+        0.4,
+        0.0
+      ],
+      [
+        0.22,
+        0.4,
+        0.0
+      ],
+      [
+        -0.12,
+        -0.27,
+        0.0
+      ],
+      [
+        0.0,
+        -0.27,
+        0.0
+      ],
+      [
+        0.12,
+        -0.27,
+        0.0
+      ],
+      [
+        0.22,
+        -0.27,
+        0.0
+      ],
+      [
+        -0.12,
+        0.27,
+        0.0
+      ],
+      [
+        0.0,
+        0.27,
+        0.0
+      ],
+      [
+        0.12,
+        0.27,
+        0.0
+      ],
+      [
+        0.22,
+        0.27,
+        0.0
+      ]
+    ],
+    "shadow_map_size": 1024,
+    "render_cache": ".cache/robomme-scene-renders-seed42",
+    "maximum_task_pixel_difference": 8
+  },
+  "label_policy": "ab_second_query_open_gripper",
+  "simulator_revision": "3f3af5489b65bbce104975ea7a4d8cc9605dc2fb",
+  "maniskill_revision": "07be6fbc66350ddca200abfb0a11b692f078f7fd"
+}

@@ -107,7 +107,6 @@ wait_for_available_gpu() {
             echo "ERROR: GPU wait timed out after ${timeout}s." >&2
             return 124
         fi
-        echo "No eligible unlocked GPU; checking again in ${interval}s."
         local delay="$interval"
         if (( timeout > 0 && timeout - (SECONDS - start) < delay )); then
             delay=$((timeout - (SECONDS - start)))

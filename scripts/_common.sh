@@ -74,16 +74,24 @@ wait_for_available_gpu() {
     done
 }
 
-wait_for_available_gpu
+if [[ "${1:-}" != --defer-gpu-selection ]]; then
+    wait_for_available_gpu
+fi
 
 cd "${PROJECT_ROOT}"
+export PYTHONPATH="${PROJECT_ROOT}:${PROJECT_ROOT}/models/core${PYTHONPATH:+:${PYTHONPATH}}"
+export CUDA_DEVICE_ORDER=PCI_BUS_ID
 export HF_HOME="${CACHE_DIR}"
 export HF_HUB_CACHE="${HF_HOME}/hub"
 export HF_HUB_DISABLE_IMPLICIT_TOKEN=1
 export TFDS_DATA_DIR="${CACHE_DIR}/tfds"
 export LIBERO_CONFIG_PATH
-export MUJOCO_GL="${MUJOCO_GL:-egl}"
-export PYOPENGL_PLATFORM="${PYOPENGL_PLATFORM:-egl}"
+if [[ "${LIBERO_RENDER_BACKEND}" != osmesa && "${LIBERO_RENDER_BACKEND}" != egl ]]; then
+    echo "ERROR: LIBERO_RENDER_BACKEND must be osmesa or egl." >&2
+    exit 1
+fi
+export MUJOCO_GL="${LIBERO_RENDER_BACKEND}"
+export PYOPENGL_PLATFORM="${LIBERO_RENDER_BACKEND}"
 export TOKENIZERS_PARALLELISM=false
 
 require_file() {
@@ -128,14 +136,6 @@ run_libero_arm() {
     fi
 
     local defense_args=(--defense "${defense}")
-    if [[ "${defense}" == "amemguard_latent" ]]; then
-        defense_args+=(
-            --amemguard_divergence_threshold "${AMEMGUARD_DIVERGENCE_THRESHOLD}"
-            --amemguard_top_k "${AMEMGUARD_TOP_K}"
-            --amemguard_lesson_capacity "${AMEMGUARD_LESSON_CAPACITY}"
-            --amemguard_lesson_similarity_threshold "${AMEMGUARD_LESSON_SIMILARITY_THRESHOLD}"
-        )
-    fi
 
     local checkpoint_args=()
     if [[ -n "${attack_checkpoint}" ]]; then

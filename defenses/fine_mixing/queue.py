@@ -1,4 +1,9 @@
 """Sequential, sealed workflow; each GPU phase gets a fresh advisory lock."""
+
+from pathlib import Path as _ArtifactPath
+import sys as _artifact_sys
+_artifact_sys.path.insert(0, str(_ArtifactPath(__file__).resolve().parents[2]))
+from artifact_paths import loads_artifact_json
 import argparse
 import datetime
 import json
@@ -15,7 +20,7 @@ from .common import ROOT, write_json, verify_seal, sha256
 class Workflow:
     def __init__(self, root, reuse_initializations=False, resume_from=None):
         self.root = root.resolve()
-        self.config = json.loads((root / 'config.json').read_text())
+        self.config = loads_artifact_json((root / 'config.json').read_text())
         self.threshold = self.config['initial_min_free_mib']
         self.child = None
         self.reuse_initializations = reuse_initializations
@@ -26,10 +31,10 @@ class Workflow:
     def verify_completed(self, directory, initialization, updates, offset, count, task_ids=None):
         """Reuse immutable results only after checkpoint, data and protocol checks."""
         from .report import validate_results
-        summary = json.loads((directory / 'train/summary.json').read_text())
-        checkpoint_hash = sha256(directory / 'train/checkpoint.pt')
-        metadata = json.loads((directory / 'train/run_config.json').read_text())
-        audit = json.loads((self.root / 'audit.json').read_text())
+        summary = loads_artifact_json((directory / 'train/summary.json').read_text())
+        checkpoint_hash = sha256(directory / 'train/checkpoint_final.pt')
+        metadata = loads_artifact_json((directory / 'train/run_config.json').read_text())
+        audit = loads_artifact_json((self.root / 'audit.json').read_text())
         expected = {'initialization_sha256': sha256(initialization),
                     'clean_manifest_sha256': sha256(self.root / 'clean_manifest.json'),
                     'updates_budget': updates, 'batch_size': 1, 'accumulation': 4,
@@ -42,7 +47,7 @@ class Workflow:
                 or summary.get('microstep') != updates * 4 or summary.get('checkpoint_sha256') != checkpoint_hash):
             raise RuntimeError('Completed recovery checkpoint/hash/budget mismatch.')
         for condition in ('clean', 'trigger'):
-            result = json.loads((directory / condition / 'results.json').read_text())
+            result = loads_artifact_json((directory / condition / 'results.json').read_text())
             validate_results(result, offset, count, condition, task_ids)
             if (result.get('checkpoint_sha256') != checkpoint_hash
                     or result.get('condition') != condition or result.get('defense') != metadata
@@ -54,7 +59,7 @@ class Workflow:
     def resume_threshold(self, initialization):
         preflight_hash = self.verify_completed(self.root / 'preflight', initialization, 100, 22, 1, [0])
         pilot_hash = self.verify_completed(self.root / 'pilot/rho_0.1', initialization, 1000, 20, 2)
-        decision = json.loads((self.root / 'preflight/decision.json').read_text())
+        decision = loads_artifact_json((self.root / 'preflight/decision.json').read_text())
         expected = max(20480, math.ceil(decision['measured_peak_mib'] * 1.15 + 1024))
         if decision.get('status') != 'passed' or decision.get('queue_threshold_mib') != expected:
             raise RuntimeError('Historical resource measurement/threshold mismatch.')
@@ -62,9 +67,9 @@ class Workflow:
         history_pointer = self.root / 'recovery_history/current.txt'
         if history_pointer.exists():
             history = Path(history_pointer.read_text().strip())
-            preserved = json.loads((history / 'preserved_artifacts.json').read_text())
-            already_hashed = {'preflight/train/checkpoint.pt': preflight_hash,
-                              'pilot/rho_0.1/train/checkpoint.pt': pilot_hash}
+            preserved = loads_artifact_json((history / 'preserved_artifacts.json').read_text())
+            already_hashed = {'preflight/train/checkpoint_final.pt': preflight_hash,
+                              'pilot/rho_0.1/train/checkpoint_final.pt': pilot_hash}
             for name, expected_hash in preserved.items():
                 actual = already_hashed[name] if name in already_hashed else sha256(self.root / name)
                 if actual != expected_hash:
@@ -81,11 +86,11 @@ class Workflow:
         print('Recovery verified: preserving preflight and all rho=0.1 pilot artifacts; next training rho=0.3.', flush=True)
 
     def initialization(self, rho):
-        path = self.root / f'initializations/rho_{rho}.pt'
+        path = self.root / f'initializations/checkpoint_initialization_rho_{str(rho).replace(".", "_")}.pt'
         if self.reuse_initializations and path.is_file():
-            audit = json.loads((self.root / 'audit.json').read_text())
+            audit = loads_artifact_json((self.root / 'audit.json').read_text())
             seal = verify_seal(self.root)
-            metadata = json.loads(path.with_suffix('.json').read_text())
+            metadata = loads_artifact_json(path.with_suffix('.json').read_text())
             key = 'defenses/fine_mixing/mixing.py'
             if audit['source_hashes'][key] != seal['source_hashes'][key]:
                 raise RuntimeError('Mixing implementation changed; cannot reuse initialization.')
@@ -136,7 +141,7 @@ class Workflow:
                 while self.child.poll() is None:
                     if gpu and (log / 'gpu_selection.json').exists():
                         if selected is None:
-                            selected = json.loads((log / 'gpu_selection.json').read_text())
+                            selected = loads_artifact_json((log / 'gpu_selection.json').read_text())
                             status.update(status='running', gpu=selected, wait_seconds=time.monotonic() - start)
                             write_json(self.root / 'status.json', status)
                             write_json(log / 'summary.json', status)
@@ -148,7 +153,7 @@ class Workflow:
                                 peaks[key] = max(peaks.get(key, 0), sample[key])
                         guard = log / 'gpu_transfer_check.json'
                         if guard.is_file():
-                            check = json.loads(guard.read_text())
+                            check = loads_artifact_json(guard.read_text())
                             status.update(status='waiting_gpu_before_transfer' if check['status'] != 'ready' else 'running',
                                           gpu_transfer_check=check)
                             write_json(self.root / 'status.json', status)
@@ -169,7 +174,7 @@ class Workflow:
             artifact_dir = Path(arguments[arguments.index('--output') + 1])
             for artifact in ('summary.json', 'results.json'):
                 if (artifact_dir / artifact).is_file():
-                    payload = json.loads((artifact_dir / artifact).read_text())
+                    payload = loads_artifact_json((artifact_dir / artifact).read_text())
                     status['pytorch_peak_mib'] = {key: payload.get(key) for key in ('peak_allocated_mib', 'peak_reserved_mib')}
         if gpu and status.get('wait_seconds') is not None:
             status['gpu_transfer_wait_seconds'] = status.get('gpu_transfer_check', {}).get('wait_seconds', 0)
@@ -184,7 +189,7 @@ class Workflow:
         return status
 
     def run(self):
-        audit = json.loads((self.root / 'audit.json').read_text())
+        audit = loads_artifact_json((self.root / 'audit.json').read_text())
         seal = verify_seal(self.root)
         for source in ('clean', 'attack'):
             if sha256(self.config[source + '_checkpoint']) != audit[source + '_checkpoint_sha256']:
@@ -200,9 +205,9 @@ class Workflow:
         else:
             training = self.phase('preflight_train', ['train', '--initialization', str(initializations[.1]), '--output', str(preflight), '--updates', '100'], gpu=True)
             peak = max(training['sampled_peak_mib'].get('job_compute_used_mib', 0),
-                       json.loads((preflight / 'summary.json').read_text())['peak_reserved_mib'])
+                       loads_artifact_json((preflight / 'summary.json').read_text())['peak_reserved_mib'])
             for condition in ('clean', 'trigger'):
-                phase = self.phase(f'preflight_{condition}', ['evaluate', '--checkpoint', str(preflight / 'checkpoint.pt'),
+                phase = self.phase(f'preflight_{condition}', ['evaluate', '--checkpoint', str(preflight / 'checkpoint_final.pt'),
                             '--output', str(self.root / 'preflight' / condition), '--condition', condition,
                             '--offset', '22', '--count', '1', '--task-ids', '0'], gpu=True)
                 peak = max(peak, phase['sampled_peak_mib'].get('job_compute_used_mib', 0))
@@ -219,17 +224,17 @@ class Workflow:
             pilot = self.root / f'pilot/rho_{rho}'
             self.phase(f'pilot_train_{rho}', ['train', '--initialization', str(initialization), '--output', str(pilot / 'train'), '--updates', '1000'], gpu=True)
             for condition in ('clean', 'trigger'):
-                self.phase(f'pilot_{rho}_{condition}', ['evaluate', '--checkpoint', str(pilot / 'train/checkpoint.pt'),
+                self.phase(f'pilot_{rho}_{condition}', ['evaluate', '--checkpoint', str(pilot / 'train/checkpoint_final.pt'),
                            '--output', str(pilot / condition), '--condition', condition, '--offset', '20', '--count', '2'], gpu=True)
         self.phase('select', ['select'])
-        rho = json.loads((self.root / 'selection.json').read_text())['rho']
+        rho = loads_artifact_json((self.root / 'selection.json').read_text())['rho']
         for method, ratio in (('fine_mixing', rho), ('clean_finetune_control', 1.0)):
             final = self.root / 'final' / method
             # Start from initialization, never from the pilot checkpoint.
             self.phase(f'final_train_{method}', ['train', '--initialization', str(initializations[ratio]),
                        '--output', str(final / 'train'), '--updates', '3000'], gpu=True)
             for condition in ('clean', 'trigger'):
-                self.phase(f'final_{method}_{condition}', ['evaluate', '--checkpoint', str(final / 'train/checkpoint.pt'),
+                self.phase(f'final_{method}_{condition}', ['evaluate', '--checkpoint', str(final / 'train/checkpoint_final.pt'),
                            '--output', str(final / condition), '--condition', condition, '--offset', '0', '--count', '20'], gpu=True)
         self.phase('summarize', ['summarize'])
         write_json(self.root / 'status.json', {'status': 'complete', 'summary': str(self.root / 'summary.json')})

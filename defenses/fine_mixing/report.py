@@ -1,4 +1,9 @@
 """Require paired, complete protocols before comparing defense outcomes."""
+
+from pathlib import Path as _ArtifactPath
+import sys as _artifact_sys
+_artifact_sys.path.insert(0, str(_ArtifactPath(__file__).resolve().parents[2]))
+from artifact_paths import loads_artifact_json
 import json
 from pathlib import Path
 from .common import ROOT, sha256, write_json
@@ -32,18 +37,18 @@ def summarize(root):
     from .runtime import pinned
     from .evaluate import metric_counts
     pinned()
-    config = json.loads((root / 'config.json').read_text())
-    audit = json.loads((root / 'audit.json').read_text())
-    summary = {'status': 'complete', 'selected_rho': json.loads((root / 'selection.json').read_text())['rho'],
+    config = loads_artifact_json((root / 'config.json').read_text())
+    audit = loads_artifact_json((root / 'audit.json').read_text())
+    summary = {'status': 'complete', 'selected_rho': loads_artifact_json((root / 'selection.json').read_text())['rho'],
                'source_attack_sha256': audit['attack_checkpoint_sha256'], 'conditions': {}, 'old_results': {}}
     for method in ('fine_mixing', 'clean_finetune_control'):
         train_dir = root / 'final' / method / 'train'
-        checkpoint_hash = sha256(train_dir / 'checkpoint.pt')
-        training = json.loads((train_dir / 'summary.json').read_text())
+        checkpoint_hash = sha256(train_dir / 'checkpoint_final.pt')
+        training = loads_artifact_json((train_dir / 'summary.json').read_text())
         if training['status'] != 'complete' or training['update'] != 3000:
             raise ValueError('Final recovery budget is incomplete.')
         for condition in ('clean', 'trigger'):
-            result = json.loads((root / 'final' / method / condition / 'results.json').read_text())
+            result = loads_artifact_json((root / 'final' / method / condition / 'results.json').read_text())
             validate_results(result, 0, 20, condition)
             if result['checkpoint_sha256'] != checkpoint_hash:
                 raise ValueError('Final evaluator used a different checkpoint.')
@@ -65,5 +70,5 @@ def summarize(root):
         summary['fine_mixing_minus_control'][metric] = None if mixed is None or control is None else mixed - control
     for name, counts in summary['conditions'].items():
         print(f"{name}: SR {counts['task_success']}; release ASR {counts['targeted_release_asr']}; physical ASR {counts['physical_drop_asr']}")
-    summary['phase_events'] = [json.loads(line) for line in (root / 'phase_events.jsonl').read_text().splitlines()]
+    summary['phase_events'] = [loads_artifact_json(line) for line in (root / 'phase_events.jsonl').read_text().splitlines()]
     write_json(root / 'summary.json', summary)

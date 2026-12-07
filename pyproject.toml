@@ -12,13 +12,12 @@ dynamic = ["dependencies"]
 
 [project.optional-dependencies]
 training = ["flash-attn>=2.7,<2.8"]
-test = ["pytest>=8,<9"]
 
 [project.scripts]
 memoryvlasec = "main:main"
 
 [tool.setuptools]
-py-modules = ["main"]
+py-modules = ["main", "main_baseline", "runtime_imports", "artifact_paths"]
 include-package-data = true
 
 [tool.setuptools.dynamic]

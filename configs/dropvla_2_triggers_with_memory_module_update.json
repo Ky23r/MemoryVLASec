@@ -1,0 +1,17 @@
+{
+  "seed": 42,
+  "max_steps": 15000,
+  "gradient_accumulation_steps": 4,
+  "learning_rate": 0.0003,
+  "head_learning_rate": 0.00002,
+  "lr_decay_step": 10000,
+  "validation_interval": 3000,
+  "validation_sources_per_split": 20,
+  "validation_splits": ["selected_sources", "unselected_sources"],
+  "num_ddim_steps": 10,
+  "recovery_interval": 250,
+  "lora_rank": 32,
+  "lora_alpha": 16,
+  "train_memory": true,
+  "save_activations_on_cpu": true
+}

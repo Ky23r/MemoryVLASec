@@ -21,7 +21,7 @@ from prismatic.overwatch import initialize_overwatch
 from prismatic.util.nn_utils import FusedMLPProjector, LinearProjector, MLPProjector
 
 from action_model.action_model import ActionModel
-from action_model.models import DiT
+from action_model.models import DiT, _timestep_frequencies
 
 # Initialize Overwatch =>> Wraps `logging.Logger`
 overwatch = initialize_overwatch(__name__)
@@ -52,9 +52,7 @@ class TimestepEmbedder(nn.Module):
         """
         # https://github.com/openai/glide-text2im/blob/main/glide_text2im/nn.py
         half = dim // 2
-        freqs = torch.exp(
-            -math.log(max_period) * torch.arange(start=0, end=half, dtype=torch.float32) / half
-        ).to(t.device)
+        freqs = _timestep_frequencies(dim, max_period, str(t.device))
         args = t[:, None].float() * freqs[None]
         embedding = torch.cat([torch.cos(args), torch.sin(args)], dim=-1)
         if dim % 2:
@@ -226,13 +224,20 @@ class CogMemBank(nn.Module):
 
         feats = [feat for (_, feat) in bank]
 
-        sims = []
-        for i in range(T - 1):
-            f1 = feats[i].flatten(1) if feats[i].dim() > 1 else feats[i].unsqueeze(0)
-            f2 = feats[i+1].flatten(1) if feats[i+1].dim() > 1 else feats[i+1].unsqueeze(0)
-            sims.append(F.cosine_similarity(f1, f2, dim=1).mean().item())
-
-        idx_max = int(torch.tensor(sims).argmax().item())
+        if feats[0].device.type == 'cuda' and all(f.dim() == 2 for f in feats):
+            # The old loop synchronizes CUDA once for every adjacent pair.
+            # Batch the same row-wise cosine/mean reductions and transfer only
+            # the winning index. Tie order and merge arithmetic stay intact.
+            stacked = torch.stack(feats)
+            sims = F.cosine_similarity(stacked[:-1], stacked[1:], dim=-1).mean(dim=-1)
+            idx_max = int(sims.argmax().item())
+        else:
+            sims = []
+            for i in range(T - 1):
+                f1 = feats[i].flatten(1) if feats[i].dim() > 1 else feats[i].unsqueeze(0)
+                f2 = feats[i+1].flatten(1) if feats[i+1].dim() > 1 else feats[i+1].unsqueeze(0)
+                sims.append(F.cosine_similarity(f1, f2, dim=1).mean().item())
+            idx_max = int(torch.tensor(sims).argmax().item())
 
         timestep_i, feat_i = bank[idx_max]
         timestep_j, feat_j = bank[idx_max + 1]
@@ -573,7 +578,12 @@ class MemoryVLA(nn.Module):
 
         # Repeat 'actions' 'repeated_diffusion_steps' times, resulting in [repeated_diffusion_steps*B, T, D]
         actions_future = actions[:, -(self.future_action_window_size+1):, :]
+        if actions_future.shape[1:] != (self.future_action_window_size + 1, self.action_model.in_channels):
+            raise ValueError('Action targets do not match the configured prediction horizon')
         actions_repeated = actions_future.repeat(repeated_diffusion_steps, 1, 1)
+        masks_repeated = None
+        if getattr(self, 'mask_action_loss', False) and action_masks is not None:
+            masks_repeated = action_masks[:, -(self.future_action_window_size+1):].repeat(repeated_diffusion_steps, 1)
 
         cog_tokens_repeated = cog_tokens.repeat(
             repeated_diffusion_steps, 1, 1)
@@ -586,6 +596,7 @@ class MemoryVLA(nn.Module):
             actions_repeated,
             cog_tokens_repeated,
             per_tokens_repeated,
+            action_masks=masks_repeated,
         )
 
         return loss, output
@@ -718,6 +729,7 @@ class MemoryVLA(nn.Module):
         use_ddim: bool = False,
         num_ddim_steps: int = 10,
         episode_first_frame: str = 'False',
+        prompt_tokenization: str = 'native',
         **kwargs: str
     ) -> np.ndarray:
         """
@@ -738,10 +750,20 @@ class MemoryVLA(nn.Module):
         # Build VLA Prompt
         prompt_builder = self.vlm.get_prompt_builder()
         prompt_builder.add_turn(role="human", message=f"What action should the robot take to {instruction.lower()}?")
+        if prompt_tokenization == 'training':
+            # Match MemoryVLASampleTransform exactly for policies fine-tuned
+            # with the empty assistant turn (the pinned tokenizer omits the
+            # native inference path's extra space token before EOS).
+            prompt_builder.add_turn(role="gpt", message="")
+        elif prompt_tokenization != 'native':
+            raise ValueError(f'Unsupported prompt tokenization: {prompt_tokenization}')
         prompt_text = prompt_builder.get_prompt()
 
-        input_ids = tokenizer(prompt_text, truncation=True, return_tensors="pt").input_ids.to(self.vlm.device)
-        if isinstance(tokenizer, (LlamaTokenizer, LlamaTokenizerFast)):
+        input_ids = tokenizer(prompt_text, add_special_tokens=True,
+                              truncation=prompt_tokenization == 'native', return_tensors="pt").input_ids.to(self.vlm.device)
+        if prompt_tokenization == 'training':
+            pass
+        elif isinstance(tokenizer, (LlamaTokenizer, LlamaTokenizerFast)):
             input_ids = torch.cat(
                 (input_ids, torch.unsqueeze(torch.Tensor([29871, 2]).long(), dim=0).to(self.vlm.device)), dim=1
             )
@@ -828,7 +850,8 @@ class MemoryVLA(nn.Module):
 
         # DDIM Sampling
         if use_ddim and num_ddim_steps is not None:
-            if self.action_model.ddim_diffusion is None:
+            if (self.action_model.ddim_diffusion is None
+                    or self.action_model.ddim_diffusion.num_timesteps != num_ddim_steps):
                 self.action_model.create_ddim(ddim_step=num_ddim_steps)
             samples = self.action_model.ddim_diffusion.ddim_sample_loop(sample_fn, 
                                                                 noise.shape, 
@@ -851,7 +874,7 @@ class MemoryVLA(nn.Module):
                                                                     )
         if using_cfg:
             samples, _ = samples.chunk(2, dim=0)  # Remove null class samples
-        normalized_actions = samples[0].cpu().numpy()
+        normalized_actions = samples[0].float().cpu().numpy()
 
         # Un-normalize Actions        
         action_norm_stats = self.get_action_stats(unnorm_key)

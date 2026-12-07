@@ -4,7 +4,15 @@
 import torch
 import torch.nn as nn
 import math
+from functools import lru_cache
 from timm.models.vision_transformer import Attention, Mlp
+
+
+@lru_cache(maxsize=32)
+def _timestep_frequencies(dim, max_period, device):
+    """Retain the original CPU-computed FP32 constants on their target device."""
+    half = dim // 2
+    return torch.exp(-math.log(max_period) * torch.arange(0, half, dtype=torch.float32) / half).to(device)
 
 
 def modulate(x, shift, scale):
@@ -40,9 +48,7 @@ class TimestepEmbedder(nn.Module):
         """
         # https://github.com/openai/glide-text2im/blob/main/glide_text2im/nn.py
         half = dim // 2
-        freqs = torch.exp(
-            -math.log(max_period) * torch.arange(start=0, end=half, dtype=torch.float32) / half
-        ).to(device=t.device)
+        freqs = _timestep_frequencies(dim, max_period, str(t.device))
         args = t[:, None].float() * freqs[None]
         embedding = torch.cat([torch.cos(args), torch.sin(args)], dim=-1)
         if dim % 2:
